@@ -1,0 +1,6 @@
+{
+  "name": "JanSetu",
+  "description": "AI-powered smart civic complaint and resolution platform for citizens and municipal officers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
