@@ -28,13 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Domain
+import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.Shield
@@ -51,6 +52,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -78,9 +80,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.auth.JanSetuAuthManager
 import com.example.data.JanSetuRepository
+import com.example.data.JanSetuStorageManager
+import com.example.data.UploadProgress
 import com.example.localization.AppLanguage
 import com.example.localization.Localization
 import com.example.model.CivicDepartment
@@ -190,6 +194,9 @@ fun ComplaintDetailScreen(
     var selectedNewStatus by remember { mutableStateOf(ComplaintStatus.IN_PROGRESS) }
     var statusUpdateNote by remember { mutableStateOf("") }
     var rejectionReasonText by remember { mutableStateOf("") }
+    var isUpdatingStatus by remember { mutableStateOf(false) }
+    var statusUploadProgress by remember { mutableStateOf<UploadProgress?>(null) }
+    var statusDialogError by remember { mutableStateOf<String?>(null) }
 
     var showPriorityDialog by remember { mutableStateOf(false) }
     var selectedNewPriority by remember { mutableStateOf(PriorityLevel.HIGH) }
@@ -215,7 +222,13 @@ fun ComplaintDetailScreen(
 
     if (showStatusDialog && complaint != null) {
         AlertDialog(
-            onDismissRequest = { showStatusDialog = false },
+            onDismissRequest = {
+                if (!isUpdatingStatus) {
+                    showStatusDialog = false
+                    statusDialogError = null
+                    statusUploadProgress = null
+                }
+            },
             title = {
                 Text(
                     text = Localization.t("dialog_update_status_title", language),
@@ -248,7 +261,7 @@ fun ComplaintDetailScreen(
                         ComplaintStatus.entries.forEach { status ->
                             FilterChip(
                                 selected = selectedNewStatus == status,
-                                onClick = { selectedNewStatus = status },
+                                onClick = { if (!isUpdatingStatus) selectedNewStatus = status },
                                 label = { Text(status.getLocalizedName(language.code), fontSize = 11.sp) },
                                 shape = RoundedCornerShape(8.dp)
                             )
@@ -260,6 +273,7 @@ fun ComplaintDetailScreen(
                     OutlinedTextField(
                         value = statusUpdateNote,
                         onValueChange = { statusUpdateNote = it },
+                        enabled = !isUpdatingStatus,
                         label = { Text(Localization.t("dialog_status_note", language)) },
                         placeholder = { Text("e.g. Field inspection completed, repair crew dispatched", color = TextSecondary) },
                         textStyle = LocalTextStyle.current.copy(color = TextPrimary),
@@ -274,6 +288,7 @@ fun ComplaintDetailScreen(
                         OutlinedTextField(
                             value = rejectionReasonText,
                             onValueChange = { rejectionReasonText = it },
+                            enabled = !isUpdatingStatus,
                             label = { Text("Rejection Reason (min 5 chars) *") },
                             placeholder = { Text("e.g. Duplicate report or outside municipal jurisdiction", color = TextSecondary) },
                             textStyle = LocalTextStyle.current.copy(color = TextPrimary),
@@ -292,6 +307,7 @@ fun ComplaintDetailScreen(
                         ) {
                             Button(
                                 onClick = { resolutionCameraPermission.launch(Manifest.permission.CAMERA) },
+                                enabled = !isUpdatingStatus,
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
                                 shape = RoundedCornerShape(8.dp)
@@ -304,19 +320,61 @@ fun ComplaintDetailScreen(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
+                                enabled = !isUpdatingStatus,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text("Photo Picker", fontSize = 11.sp)
                             }
                         }
+                        if (statusUpdatePhoto != null) {
+                            Text(
+                                text = "✓ Resolution evidence photo attached (will upload to cloud storage)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SuccessGreen,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (isUpdatingStatus) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val progress = statusUploadProgress
+                        Text(
+                            text = progress?.label?.ifBlank { "Saving status update..." } ?: "Saving status update...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PrimaryBlue,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (progress != null && progress.totalFiles > 0) {
+                            LinearProgressIndicator(
+                                progress = { progress.overallFraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    statusDialogError?.let { errMsg ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DangerRed
+                        )
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = selectedNewStatus != ComplaintStatus.REJECTED || rejectionReasonText.trim().length >= 5,
+                    enabled = !isUpdatingStatus &&
+                        (selectedNewStatus != ComplaintStatus.REJECTED || rejectionReasonText.trim().length >= 5),
                     onClick = {
+                        isUpdatingStatus = true
+                        statusDialogError = null
+                        statusUploadProgress = null
                         coroutineScope.launch {
                             val res = JanSetuRepository.updateStatus(
                                 idOrDocId = complaint.id,
@@ -324,26 +382,40 @@ fun ComplaintDetailScreen(
                                 actor = actorLabel,
                                 note = statusUpdateNote.ifBlank { "Status updated to ${selectedNewStatus.displayName}" },
                                 resolutionPhotoUri = statusUpdatePhoto,
-                                rejectionReason = if (selectedNewStatus == ComplaintStatus.REJECTED) rejectionReasonText else null
+                                rejectionReason = if (selectedNewStatus == ComplaintStatus.REJECTED) rejectionReasonText else null,
+                                context = context,
+                                onUploadProgress = { statusUploadProgress = it }
                             )
-                            res.onFailure {
-                                actionFeedbackMessage = it.localizedMessage ?: "Failed to update status."
-                            }.onSuccess {
+                            isUpdatingStatus = false
+                            statusUploadProgress = null
+                            res.onSuccess {
                                 actionFeedbackMessage = null
+                                showStatusDialog = false
+                                statusUpdateNote = ""
+                                rejectionReasonText = ""
+                                statusUpdatePhoto = null
+                                statusDialogError = null
+                            }.onFailure { err ->
+                                val msg = err.localizedMessage ?: "Failed to update status."
+                                statusDialogError = msg
+                                actionFeedbackMessage = msg
                             }
-                            showStatusDialog = false
-                            statusUpdateNote = ""
-                            rejectionReasonText = ""
-                            statusUpdatePhoto = null
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                 ) {
-                    Text(Localization.t("btn_save_update", language))
+                    Text(if (isUpdatingStatus) "Uploading..." else Localization.t("btn_save_update", language))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showStatusDialog = false }) {
+                TextButton(
+                    enabled = !isUpdatingStatus,
+                    onClick = {
+                        showStatusDialog = false
+                        statusDialogError = null
+                        statusUploadProgress = null
+                    }
+                ) {
                     Text(Localization.t("cancel", language))
                 }
             }
@@ -750,7 +822,7 @@ fun ComplaintDetailScreen(
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    Icon(Icons.Default.NoteAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Note", fontSize = 11.sp)
                                 }
@@ -795,12 +867,29 @@ fun ComplaintDetailScreen(
 
                 val photos = complaint.allPhotoUris
                 if (photos.isNotEmpty()) {
-                    Text(
-                        text = Localization.t("evidence_photo", language),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = Localization.t("evidence_photo", language),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        if (JanSetuStorageManager.hasAnyLegacyLocalAttachment(photos)) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = SlateTint) {
+                                Text(
+                                    text = "Legacy Local URI",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     if (photos.size == 1) {
                         Box(
@@ -809,13 +898,29 @@ fun ComplaintDetailScreen(
                                 .height(200.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(SlateTint)
-                                .border(1.dp, BorderLight, RoundedCornerShape(14.dp))
+                                .border(1.dp, BorderLight, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            AsyncImage(
+                            SubcomposeAsyncImage(
                                 model = photos.first(),
                                 contentDescription = "Complaint Photo Evidence",
                                 modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
+                                contentScale = ContentScale.Crop,
+                                error = {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Default.ImageNotSupported, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(28.dp))
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = Localization.t("photo_local_unavailable", language),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
                             )
                         }
                     } else {
@@ -832,13 +937,29 @@ fun ComplaintDetailScreen(
                                         .height(160.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(SlateTint)
-                                        .border(1.dp, BorderLight, RoundedCornerShape(14.dp))
+                                        .border(1.dp, BorderLight, RoundedCornerShape(14.dp)),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    AsyncImage(
+                                    SubcomposeAsyncImage(
                                         model = uri,
                                         contentDescription = "Complaint Photo Evidence",
                                         modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
+                                        contentScale = ContentScale.Crop,
+                                        error = {
+                                            Column(
+                                                modifier = Modifier.fillMaxSize().padding(12.dp),
+                                                verticalArrangement = Arrangement.Center,
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Icon(Icons.Default.ImageNotSupported, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(24.dp))
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = Localization.t("photo_local_unavailable", language),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextSecondary
+                                                )
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -940,12 +1061,29 @@ fun ComplaintDetailScreen(
                                         .fillMaxWidth()
                                         .height(160.dp)
                                         .clip(RoundedCornerShape(10.dp))
+                                        .background(SlateTint),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    AsyncImage(
+                                    SubcomposeAsyncImage(
                                         model = resPhoto,
                                         contentDescription = "Resolution Proof Photo",
                                         modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
+                                        contentScale = ContentScale.Crop,
+                                        error = {
+                                            Column(
+                                                modifier = Modifier.fillMaxSize().padding(12.dp),
+                                                verticalArrangement = Arrangement.Center,
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Icon(Icons.Default.ImageNotSupported, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(24.dp))
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = Localization.t("photo_local_unavailable", language),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextSecondary
+                                                )
+                                            }
+                                        }
                                     )
                                 }
                             }

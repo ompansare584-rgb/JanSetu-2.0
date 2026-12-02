@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
@@ -49,6 +50,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -56,7 +58,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +80,7 @@ import com.example.model.Complaint
 import com.example.model.ComplaintCategory
 import com.example.model.IssueCluster
 import com.example.model.PriorityLevel
+import com.example.ui.theme.AmberTint
 import com.example.ui.theme.BlueTint
 import com.example.ui.theme.BorderLight
 import com.example.ui.theme.CardBg
@@ -87,7 +89,6 @@ import com.example.ui.theme.DeepBlue
 import com.example.ui.theme.PrimaryBlue
 import com.example.ui.theme.SlateTint
 import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.TealAccent
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
@@ -100,6 +101,38 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.coroutines.resume
+
+enum class LocationSource(
+    val displayLabel: String,
+    val detailHint: String,
+    val isHighAccuracy: Boolean
+) {
+    UNSET(
+        displayLabel = "No Coordinates Captured Yet",
+        detailHint = "Use GPS, search an address, select a municipal zone, or tap the schematic board.",
+        isHighAccuracy = false
+    ),
+    GPS_DEVICE(
+        displayLabel = "Real GPS Fix",
+        detailHint = "Captured from device location sensor.",
+        isHighAccuracy = true
+    ),
+    GEOCODED_ADDRESS(
+        displayLabel = "Geocoded Address",
+        detailHint = "Resolved via Android Geocoder lookup.",
+        isHighAccuracy = true
+    ),
+    MANUAL_CANVAS_PIN(
+        displayLabel = "Manual Schematic Pin (Approx.)",
+        detailHint = "Estimated relative to central zone grid — verify in Google Maps if needed.",
+        isHighAccuracy = false
+    ),
+    MUNICIPAL_PRESET(
+        displayLabel = "City Zone Preset (Approx.)",
+        detailHint = "Preset municipal zone reference coordinates.",
+        isHighAccuracy = false
+    )
+}
 
 data class CivicLandmark(
     val name: String,
@@ -205,15 +238,18 @@ fun JanSetuMapPicker(
     ward: String,
     latitude: Double?,
     longitude: Double?,
-    onLocationSelected: (newLocality: String, newWard: String, lat: Double, lng: Double) -> Unit,
+    locationSource: LocationSource = if (latitude != null && longitude != null) LocationSource.GPS_DEVICE else LocationSource.UNSET,
+    onLocationSelected: (newLocality: String, newWard: String, lat: Double?, lng: Double?, source: LocationSource) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    var currentLat by remember(latitude) { mutableDoubleStateOf(latitude ?: 18.5204) }
-    var currentLng by remember(longitude) { mutableDoubleStateOf(longitude ?: 73.8567) }
+    var currentLat by remember(latitude) { mutableStateOf(latitude) }
+    var currentLng by remember(longitude) { mutableStateOf(longitude) }
+    var currentSource by remember(locationSource) { mutableStateOf(locationSource) }
     var isLocating by remember { mutableStateOf(false) }
+    var isSearching by remember { mutableStateOf(false) }
     var addressSearch by remember { mutableStateOf("") }
     var selectedLandmarkName by remember { mutableStateOf<String?>(null) }
 
@@ -232,16 +268,26 @@ fun JanSetuMapPicker(
     }
 
     fun openInGoogleMaps() {
-        val uriStr = "geo:$currentLat,$currentLng?q=$currentLat,$currentLng(Civic+Complaint+Location)"
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriStr))
+        val lat = currentLat
+        val lng = currentLng
+        val mapsQueryUri = if (lat != null && lng != null) {
+            "geo:$lat,$lng?q=$lat,$lng(Civic+Complaint+Location)"
+        } else {
+            val textQuery = Uri.encode(locality.ifBlank { addressSearch.ifBlank { "Civic Issue Location" } })
+            "geo:0,0?q=$textQuery"
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(mapsQueryUri))
         intent.setPackage("com.google.android.apps.maps")
         try {
             context.startActivity(intent)
         } catch (_: Exception) {
-            val webIntent = Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://www.google.com/maps/search/?api=1&query=$currentLat,$currentLng")
-            )
+            val webUrl = if (lat != null && lng != null) {
+                "https://www.google.com/maps/search/?api=1&query=$lat,$lng"
+            } else {
+                val textQuery = Uri.encode(locality.ifBlank { addressSearch.ifBlank { "Civic Issue Location" } })
+                "https://www.google.com/maps/search/?api=1&query=$textQuery"
+            }
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl))
             try {
                 context.startActivity(webIntent)
             } catch (_: Exception) {
@@ -250,7 +296,12 @@ fun JanSetuMapPicker(
         }
     }
 
-    fun reverseGeocodeAndNotify(lat: Double, lng: Double, preferredWard: String? = null) {
+    fun reverseGeocodeAndNotify(
+        lat: Double,
+        lng: Double,
+        source: LocationSource,
+        preferredWard: String? = null
+    ) {
         coroutineScope.launch {
             val addresses = reverseGeocodeAwait(Geocoder(context, Locale.getDefault()), lat, lng)
             val resolvedAddress = if (!addresses.isNullOrEmpty()) {
@@ -264,7 +315,7 @@ fun JanSetuMapPicker(
                 ?: if (locality.isNotBlank()) locality else "Central Municipal Zone"
             val finalWard = preferredWard ?: if (ward.isNotBlank()) ward else "Ward 7 - Central"
 
-            onLocationSelected(finalLocality, finalWard, lat, lng)
+            onLocationSelected(finalLocality, finalWard, lat, lng, source)
         }
     }
 
@@ -274,32 +325,41 @@ fun JanSetuMapPicker(
             val fusedClient = LocationServices.getFusedLocationProviderClient(context)
             fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
                 .addOnSuccessListener { loc ->
-                    isLocating = false
                     if (loc != null) {
+                        isLocating = false
                         currentLat = loc.latitude
                         currentLng = loc.longitude
+                        currentSource = LocationSource.GPS_DEVICE
+                        selectedLandmarkName = null
                         pinNormX = 0.5f
                         pinNormY = 0.5f
-                        reverseGeocodeAndNotify(loc.latitude, loc.longitude)
-                        Toast.makeText(context, "GPS Location Updated", Toast.LENGTH_SHORT).show()
+                        reverseGeocodeAndNotify(loc.latitude, loc.longitude, LocationSource.GPS_DEVICE)
+                        Toast.makeText(context, "Real GPS Location Captured", Toast.LENGTH_SHORT).show()
                     } else {
                         fusedClient.lastLocation.addOnSuccessListener { lastLoc ->
+                            isLocating = false
                             if (lastLoc != null) {
                                 currentLat = lastLoc.latitude
                                 currentLng = lastLoc.longitude
-                                reverseGeocodeAndNotify(lastLoc.latitude, lastLoc.longitude)
-                                Toast.makeText(context, "GPS Location Updated", Toast.LENGTH_SHORT).show()
+                                currentSource = LocationSource.GPS_DEVICE
+                                selectedLandmarkName = null
+                                reverseGeocodeAndNotify(lastLoc.latitude, lastLoc.longitude, LocationSource.GPS_DEVICE)
+                                Toast.makeText(context, "GPS Location Captured (Recent Fix)", Toast.LENGTH_SHORT).show()
                             } else {
-                                currentLat = 18.5204
-                                currentLng = 73.8567
-                                reverseGeocodeAndNotify(18.5204, 73.8567)
-                                Toast.makeText(context, "Location set to Central Municipal Zone", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    "GPS fix unavailable right now. Search an address, pick a zone, or tap the board.",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
+                        }.addOnFailureListener {
+                            isLocating = false
+                            Toast.makeText(context, "Unable to read GPS signal. Tap schematic board to pin.", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }.addOnFailureListener {
                     isLocating = false
-                    Toast.makeText(context, "Unable to read GPS signal. Tap map to pin.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Unable to read GPS signal. Tap schematic board to pin.", Toast.LENGTH_SHORT).show()
                 }
         } catch (_: Exception) {
             isLocating = false
@@ -314,7 +374,7 @@ fun JanSetuMapPicker(
         if (granted) {
             fetchGpsLocation()
         } else {
-            Toast.makeText(context, "Location permission denied. You can tap on map to pick.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Location permission denied. Search an address or tap the schematic board.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -348,6 +408,7 @@ fun JanSetuMapPicker(
                         modifier = Modifier.size(18.dp)
                     )
                 },
+                textStyle = LocalTextStyle.current.copy(color = TextPrimary, fontSize = 13.sp),
                 singleLine = true,
                 shape = RoundedCornerShape(10.dp),
                 colors = janSetuTextFieldColors(),
@@ -357,28 +418,57 @@ fun JanSetuMapPicker(
             )
 
             Button(
+                enabled = !isSearching && addressSearch.isNotBlank(),
                 onClick = {
-                    if (addressSearch.isNotBlank()) {
+                    val query = addressSearch.trim()
+                    if (query.isNotBlank()) {
                         coroutineScope.launch {
-                            val matches = forwardGeocodeAwait(Geocoder(context, Locale.getDefault()), addressSearch)
+                            isSearching = true
+                            val matches = forwardGeocodeAwait(Geocoder(context, Locale.getDefault()), query)
+                            isSearching = false
                             if (!matches.isNullOrEmpty()) {
                                 val match = matches[0]
                                 currentLat = match.latitude
                                 currentLng = match.longitude
-                                onLocationSelected(addressSearch, ward.ifBlank { "Ward 7 - Central" }, match.latitude, match.longitude)
-                                Toast.makeText(context, "Pinned to: $addressSearch", Toast.LENGTH_SHORT).show()
+                                currentSource = LocationSource.GEOCODED_ADDRESS
+                                selectedLandmarkName = null
+                                onLocationSelected(
+                                    query,
+                                    ward.ifBlank { match.subAdminArea ?: "Ward 7 - Central" },
+                                    match.latitude,
+                                    match.longitude,
+                                    LocationSource.GEOCODED_ADDRESS
+                                )
+                                Toast.makeText(context, "Geocoded coordinates pinned", Toast.LENGTH_SHORT).show()
                             } else {
                                 val found = POPULAR_CIVIC_LANDMARKS.find {
-                                    it.name.contains(addressSearch, ignoreCase = true)
+                                    it.name.contains(query, ignoreCase = true)
                                 }
                                 if (found != null) {
                                     currentLat = found.latitude
                                     currentLng = found.longitude
+                                    currentSource = LocationSource.MUNICIPAL_PRESET
                                     selectedLandmarkName = found.name
-                                    onLocationSelected(found.name, found.ward, found.latitude, found.longitude)
+                                    onLocationSelected(
+                                        found.name,
+                                        found.ward,
+                                        found.latitude,
+                                        found.longitude,
+                                        LocationSource.MUNICIPAL_PRESET
+                                    )
                                 } else {
-                                    onLocationSelected(addressSearch, ward.ifBlank { "Ward 7 - Central" }, currentLat, currentLng)
-                                    Toast.makeText(context, "Location updated", Toast.LENGTH_SHORT).show()
+                                    onLocationSelected(
+                                        query,
+                                        ward,
+                                        currentLat,
+                                        currentLng,
+                                        currentSource
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Address text saved (geocoder could not resolve exact coordinates)",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             }
                         }
@@ -388,7 +478,7 @@ fun JanSetuMapPicker(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("btn_pin_address")
             ) {
-                Text("Pin", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(if (isSearching) "..." else "Pin", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -411,9 +501,16 @@ fun JanSetuMapPicker(
                         selectedLandmarkName = landmark.name
                         currentLat = landmark.latitude
                         currentLng = landmark.longitude
+                        currentSource = LocationSource.MUNICIPAL_PRESET
                         pinNormX = 0.5f
                         pinNormY = 0.5f
-                        onLocationSelected(landmark.name, landmark.ward, landmark.latitude, landmark.longitude)
+                        onLocationSelected(
+                            landmark.name,
+                            landmark.ward,
+                            landmark.latitude,
+                            landmark.longitude,
+                            LocationSource.MUNICIPAL_PRESET
+                        )
                     }
                 ) {
                     Row(
@@ -458,11 +555,14 @@ fun JanSetuMapPicker(
 
                             val deltaLat = (0.5f - normY) * 0.015
                             val deltaLng = (normX - 0.5f) * 0.015
-                            currentLat = 18.5204 + deltaLat
-                            currentLng = 73.8567 + deltaLng
+                            val estLat = 18.5204 + deltaLat
+                            val estLng = 73.8567 + deltaLng
+                            currentLat = estLat
+                            currentLng = estLng
+                            currentSource = LocationSource.MANUAL_CANVAS_PIN
                             selectedLandmarkName = null
 
-                            reverseGeocodeAndNotify(currentLat, currentLng)
+                            reverseGeocodeAndNotify(estLat, estLng, LocationSource.MANUAL_CANVAS_PIN)
                         }
                     }
             ) {
@@ -534,11 +634,12 @@ fun JanSetuMapPicker(
                 drawCircle(color = Color.White, radius = 32f, center = Offset(canvasWidth * 0.35f, canvasHeight * 0.48f))
                 drawCircle(color = Color(0xFFD4E7D0), radius = 16f, center = Offset(canvasWidth * 0.35f, canvasHeight * 0.48f))
 
-                val pinPxX = pinNormX * canvasWidth
-                val pinPxY = pinNormY * canvasHeight
-
-                drawCircle(color = PrimaryBlue.copy(alpha = 0.22f), radius = 28f * pulseAnim.value, center = Offset(pinPxX, pinPxY))
-                drawCircle(color = PrimaryBlue.copy(alpha = 0.15f), radius = 42f * pulseAnim.value, center = Offset(pinPxX, pinPxY))
+                if (currentLat != null && currentLng != null) {
+                    val pinPxX = pinNormX * canvasWidth
+                    val pinPxY = pinNormY * canvasHeight
+                    drawCircle(color = PrimaryBlue.copy(alpha = 0.22f), radius = 28f * pulseAnim.value, center = Offset(pinPxX, pinPxY))
+                    drawCircle(color = PrimaryBlue.copy(alpha = 0.15f), radius = 42f * pulseAnim.value, center = Offset(pinPxX, pinPxY))
+                }
             }
 
             Surface(
@@ -546,7 +647,7 @@ fun JanSetuMapPicker(
                     .align(Alignment.TopStart)
                     .padding(8.dp),
                 shape = RoundedCornerShape(6.dp),
-                color = Color.White.copy(alpha = 0.92f),
+                color = Color.White.copy(alpha = 0.94f),
                 shadowElevation = 2.dp
             ) {
                 Row(
@@ -555,7 +656,7 @@ fun JanSetuMapPicker(
                 ) {
                     Icon(imageVector = Icons.Default.Map, contentDescription = null, tint = PrimaryBlue, modifier = Modifier.size(12.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Tap on map to place pin", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text("Schematic Zone Pinboard • Tap to pin", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                 }
             }
 
@@ -572,39 +673,41 @@ fun JanSetuMapPicker(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(imageVector = Icons.Default.Explore, contentDescription = "Open in Google Maps", tint = PrimaryBlue, modifier = Modifier.size(15.dp))
+                    Icon(imageVector = Icons.Default.Explore, contentDescription = "Open Google Maps", tint = PrimaryBlue, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Google Maps", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
+                    Text("Open Google Maps", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(
-                        x = ((pinNormX - 0.5f) * 260).dp,
-                        y = ((pinNormY - 0.5f) * 160).dp
-                    )
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.offset(y = (-20).dp)
+            if (currentLat != null && currentLng != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .offset(
+                            x = ((pinNormX - 0.5f) * 260).dp,
+                            y = ((pinNormY - 0.5f) * 160).dp
+                        )
                 ) {
-                    Surface(shape = RoundedCornerShape(8.dp), color = DeepBlue, shadowElevation = 4.dp) {
-                        Text(
-                            text = "Issue Spot",
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.offset(y = (-20).dp)
+                    ) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = DeepBlue, shadowElevation = 4.dp) {
+                            Text(
+                                text = if (currentSource.isHighAccuracy) "Verified Pin" else "Approx. Pin",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = "Selected Location Pin",
+                            tint = DangerRed,
+                            modifier = Modifier.size(38.dp)
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = "Selected Location Pin",
-                        tint = DangerRed,
-                        modifier = Modifier.size(38.dp)
-                    )
                 }
             }
 
@@ -612,7 +715,7 @@ fun JanSetuMapPicker(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(10.dp)
-                    .size(42.dp)
+                    .size(44.dp)
                     .clickable {
                         locationPermissionLauncher.launch(
                             arrayOf(
@@ -620,7 +723,8 @@ fun JanSetuMapPicker(
                                 Manifest.permission.ACCESS_COARSE_LOCATION
                             )
                         )
-                    },
+                    }
+                    .testTag("btn_gps_locate"),
                 shape = CircleShape,
                 color = Color.White,
                 shadowElevation = 4.dp
@@ -642,11 +746,24 @@ fun JanSetuMapPicker(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        val statusBg = when {
+            currentLat == null || currentLng == null -> SlateTint
+            currentSource.isHighAccuracy -> SlateTint
+            else -> AmberTint.copy(alpha = 0.45f)
+        }
+        val statusIconTint = when {
+            currentLat == null || currentLng == null -> TextSecondary
+            currentSource.isHighAccuracy -> SuccessGreen
+            else -> WarningAmber
+        }
+
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = SlateTint,
+            color = statusBg,
             border = BorderStroke(1.dp, BorderLight),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("location_provenance_card")
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Row(
@@ -654,32 +771,57 @@ fun JanSetuMapPicker(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = if (currentSource.isHighAccuracy) Icons.Default.CheckCircle else Icons.Default.Info,
+                            contentDescription = null,
+                            tint = statusIconTint,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Accurate Coordinates Selected", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text(
+                            text = currentSource.displayLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
                     }
 
+                    val latVal = currentLat
+                    val lngVal = currentLng
                     Text(
-                        text = "%.4f° N, %.4f° E".format(currentLat, currentLng),
+                        text = if (latVal != null && lngVal != null) {
+                            "%.4f° N, %.4f° E".format(latVal, lngVal)
+                        } else {
+                            "No lat/lng set"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = PrimaryBlue
+                        color = if (latVal != null) PrimaryBlue else TextSecondary
                     )
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = if (locality.isNotBlank()) locality else "Central Municipal Zone",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    text = if (locality.isNotBlank()) locality else currentSource.detailHint,
+                    fontSize = 12.sp,
+                    fontWeight = if (locality.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
                     color = TextPrimary
                 )
 
+                if (locality.isNotBlank()) {
+                    Text(
+                        text = currentSource.detailHint,
+                        fontSize = 10.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
                 if (ward.isNotBlank()) {
                     Text(
-                        text = "Assigned: $ward",
+                        text = "Assigned Ward: $ward",
                         fontSize = 11.sp,
                         color = TextSecondary,
                         modifier = Modifier.padding(top = 2.dp)
@@ -691,8 +833,8 @@ fun JanSetuMapPicker(
 }
 
 /**
- * Interactive City-Wide Civic Issue Map plotting real submitted complaints & issue clusters
- * that have GPS coordinates or municipal area markers.
+ * Schematic City-Wide Civic Issue Overlay plotting submitted complaint coordinates & issue clusters
+ * onto a lightweight offline-capable canvas (for live street tiles, open reports in Google Maps).
  */
 @Composable
 fun CivicIssueMapView(
@@ -740,7 +882,6 @@ fun CivicIssueMapView(
                     drawLine(Color.White, Offset(0f, y), Offset(w, y), strokeWidth = 10f)
                 }
 
-                // Plot cluster zones first
                 clusters.forEach { cl ->
                     val lat = cl.centroidLat ?: return@forEach
                     val lng = cl.centroidLng ?: return@forEach
@@ -753,7 +894,6 @@ fun CivicIssueMapView(
                     )
                 }
 
-                // Plot complaint markers
                 visibleComplaints.forEach { comp ->
                     val lat = comp.latitude ?: return@forEach
                     val lng = comp.longitude ?: return@forEach
@@ -777,10 +917,26 @@ fun CivicIssueMapView(
                 color = Color.White.copy(alpha = 0.92f)
             ) {
                 Text(
-                    text = "${visibleComplaints.size} pinned reports • ${clusters.size} clusters",
+                    text = "${visibleComplaints.size} geo-pinned • ${clusters.size} clusters",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = DeepBlue,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = Color.White.copy(alpha = 0.92f)
+            ) {
+                Text(
+                    text = "Schematic Overlay",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondary,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }

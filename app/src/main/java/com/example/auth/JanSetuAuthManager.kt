@@ -46,7 +46,6 @@ data class JanSetuUser(
 
 object JanSetuAuthManager {
     private const val TAG = "JanSetuAuth"
-    private const val BOOTSTRAP_ADMIN_EMAIL = "ompansare584@gmail.com"
 
     private val _currentUserState = MutableStateFlow<JanSetuUser?>(null)
     val currentUserState: StateFlow<JanSetuUser?> = _currentUserState.asStateFlow()
@@ -183,7 +182,7 @@ object JanSetuAuthManager {
 
     /**
      * Synchronizes authenticated Google user with `/users/{uid}`, `/users/{uid}/private/contact`,
-     * and checks `/admins/{uid}` + verified bootstrap email for Administrator RBAC.
+     * and checks server-provisioned `/admins/{uid}` or Auth custom claim `admin == true` for RBAC.
      */
     suspend fun syncAuthenticatedUserProfile(
         db: FirebaseFirestore,
@@ -196,15 +195,18 @@ object JanSetuAuthManager {
             .ifBlank { "JanSetu Citizen" }
 
         return try {
-            val adminByEmail = firebaseUser.isEmailVerified &&
-                firebaseUser.email?.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) == true
+            val hasAdminClaim = try {
+                firebaseUser.getIdToken(false).await().claims["admin"] == true
+            } catch (_: Exception) {
+                false
+            }
 
             val adminDocExists = try {
                 db.collection("admins").document(uid).get().await().exists()
             } catch (_: Exception) {
                 false
             }
-            val isAdmin = adminByEmail || adminDocExists
+            val isAdmin = hasAdminClaim || adminDocExists
 
             val userDocRef = db.collection("users").document(uid)
             val existingUserSnap = userDocRef.get().await()
@@ -272,9 +274,12 @@ object JanSetuAuthManager {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "users/$uid")
-            // Preserve local authenticated identity if profile read/write temporarily fails offline
-            val fallbackAdmin = firebaseUser.isEmailVerified &&
-                firebaseUser.email?.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) == true
+            // Offline fallback never elevates privilege via hardcoded email; preserves existing session claim if same UID.
+            val fallbackAdmin = try {
+                firebaseUser.getIdToken(false).await().claims["admin"] == true
+            } catch (_: Exception) {
+                _currentUserState.value?.takeIf { it.uid == uid }?.isAdmin == true
+            }
             val fallbackUser = JanSetuUser(
                 uid = uid,
                 email = firebaseUser.email,

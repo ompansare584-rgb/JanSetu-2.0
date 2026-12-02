@@ -32,10 +32,7 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        ('email_verified' in request.auth.token &&
-         request.auth.token.email_verified == true &&
-         'email' in request.auth.token &&
-         request.auth.token.email == 'ompansare584@gmail.com')
+        ('admin' in request.auth.token && request.auth.token.admin == true)
       );
     }
 
@@ -68,6 +65,16 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidPhotoUriList(uris) {
+      return uris is list &&
+             uris.size() <= 5 &&
+             (uris.size() < 1 || (uris[0] is string && uris[0].size() <= 1000)) &&
+             (uris.size() < 2 || (uris[1] is string && uris[1].size() <= 1000)) &&
+             (uris.size() < 3 || (uris[2] is string && uris[2].size() <= 1000)) &&
+             (uris.size() < 4 || (uris[3] is string && uris[3].size() <= 1000)) &&
+             (uris.size() < 5 || (uris[4] is string && uris[4].size() <= 1000));
+    }
+
     function isValidComplaint(data) {
       return data.trackingId is string && data.trackingId.size() >= 4 && data.trackingId.size() <= 40 &&
              data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
@@ -79,7 +86,7 @@ service cloud.firestore {
              (!('ward' in data) || data.ward == null || (data.ward is string && data.ward.size() <= 120)) &&
              (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0)) &&
              (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0)) &&
-             (!('photoUris' in data) || data.photoUris == null || (data.photoUris is list && data.photoUris.size() <= 5 && (data.photoUris.size() == 0 || data.photoUris[0] is string))) &&
+             (!('photoUris' in data) || data.photoUris == null || isValidPhotoUriList(data.photoUris)) &&
              (!('resolutionPhotoUri' in data) || data.resolutionPhotoUri == null || (data.resolutionPhotoUri is string && data.resolutionPhotoUri.size() <= 1000)) &&
              (!('resolutionNote' in data) || data.resolutionNote == null || (data.resolutionNote is string && data.resolutionNote.size() <= 1000)) &&
              isValidStatus(data.status) &&

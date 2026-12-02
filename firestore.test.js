@@ -11,7 +11,7 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const CITIZEN_A_UID = "citizen_alice";
 const CITIZEN_B_UID = "citizen_bob";
 const ADMIN_UID = "admin_officer";
-const BOOTSTRAP_ADMIN_EMAIL = "ompansare584@gmail.com";
+const ADMIN_DOC_UID = "admin_doc_officer";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -189,10 +189,14 @@ test("PII private_contact & internal_notes enforce strict isolation", async () =
   const bobDb = testEnv.authenticatedContext(CITIZEN_B_UID).firestore();
   const adminDb = testEnv
     .authenticatedContext(ADMIN_UID, {
-      email: BOOTSTRAP_ADMIN_EMAIL,
-      email_verified: true,
+      admin: true,
     })
     .firestore();
+
+  // Ordinary citizens CANNOT self-provision into /admins/{uid}
+  await assertFails(
+    bobDb.collection("admins").doc(CITIZEN_B_UID).set({ granted: true })
+  );
 
   await assertSucceeds(
     aliceDb.collection("complaints").doc("comp_1").set(validComplaintPayload(CITIZEN_A_UID))
@@ -281,14 +285,17 @@ test("PII private_contact & internal_notes enforce strict isolation", async () =
 });
 
 test("Admin status transitions enforce rejectionReason and post-RESOLVED citizen feedback", async () => {
+  // Provision /admins/{ADMIN_DOC_UID} via admin SDK bypass context (trusted server provisioning)
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("admins").doc(ADMIN_DOC_UID).set({
+      role: "admin",
+      provisionedBy: "console",
+    });
+  });
+
   const aliceDb = testEnv.authenticatedContext(CITIZEN_A_UID).firestore();
   const bobDb = testEnv.authenticatedContext(CITIZEN_B_UID).firestore();
-  const adminDb = testEnv
-    .authenticatedContext(ADMIN_UID, {
-      email: BOOTSTRAP_ADMIN_EMAIL,
-      email_verified: true,
-    })
-    .firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_DOC_UID).firestore();
 
   await assertSucceeds(
     aliceDb.collection("complaints").doc("comp_1").set(validComplaintPayload(CITIZEN_A_UID))
@@ -361,8 +368,7 @@ test("Issue clusters enforce valid schema, scoped queries, and admin confirmatio
   const aliceDb = testEnv.authenticatedContext(CITIZEN_A_UID).firestore();
   const adminDb = testEnv
     .authenticatedContext(ADMIN_UID, {
-      email: BOOTSTRAP_ADMIN_EMAIL,
-      email_verified: true,
+      admin: true,
     })
     .firestore();
 

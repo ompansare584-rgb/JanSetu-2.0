@@ -59,6 +59,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -88,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.ai.GeminiAiService
 import com.example.data.JanSetuRepository
+import com.example.data.UploadProgress
 import com.example.localization.AppLanguage
 import com.example.localization.Localization
 import com.example.model.AiAnalysisResult
@@ -97,6 +99,7 @@ import com.example.model.DuplicateSuggestion
 import com.example.ui.components.AiAnalysisCard
 import com.example.ui.components.DuplicateAlertCard
 import com.example.ui.components.JanSetuMapPicker
+import com.example.ui.components.LocationSource
 import com.example.ui.theme.AmberTint
 import com.example.ui.theme.BlueTint
 import com.example.ui.theme.BorderLight
@@ -173,6 +176,7 @@ fun SubmitComplaintScreen(
     val selectedPhotos = remember { mutableStateListOf<String>() }
     var latitude by remember { mutableStateOf<Double?>(null) }
     var longitude by remember { mutableStateOf<Double?>(null) }
+    var locationSource by remember { mutableStateOf(LocationSource.UNSET) }
 
     var currentStep by remember { mutableIntStateOf(1) }
 
@@ -194,6 +198,7 @@ fun SubmitComplaintScreen(
     var assistantError by remember { mutableStateOf<String?>(null) }
 
     var isSubmitting by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableStateOf<UploadProgress?>(null) }
     var submittedComplaint by remember { mutableStateOf<Complaint?>(null) }
     var cameraPermissionDenied by remember { mutableStateOf(false) }
 
@@ -360,6 +365,7 @@ fun SubmitComplaintScreen(
         coroutineScope.launch {
             isSubmitting = true
             submitError = null
+            uploadProgress = null
 
             val finalAi = aiAnalysisResult ?: run {
                 val bmp = loadScaledBitmapFromUri(context, selectedPhotos.firstOrNull())
@@ -384,14 +390,17 @@ fun SubmitComplaintScreen(
                 longitude = longitude,
                 photoUris = selectedPhotos.toList(),
                 citizenContact = citizenContact.ifBlank { null },
-                aiAnalysis = finalAi
+                aiAnalysis = finalAi,
+                context = context,
+                onUploadProgress = { uploadProgress = it }
             )
 
             submitResult.onSuccess { created ->
                 submittedComplaint = created
             }.onFailure { err ->
-                submitError = err.localizedMessage ?: "Unable to save complaint to Cloud Firestore."
+                submitError = err.localizedMessage ?: "Unable to upload photos or save complaint."
             }
+            uploadProgress = null
             isSubmitting = false
         }
     }
@@ -911,13 +920,13 @@ fun SubmitComplaintScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Step 4: Location & Google Maps",
+                        text = "Step 4: Location & Maps",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
                     Text(
-                        text = "Pinpoint exact issue spot on the map, use GPS, or choose municipal zones.",
+                        text = "Capture real GPS coordinates, search an address, choose a city zone, or tap the schematic pinboard.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                         modifier = Modifier.padding(top = 2.dp, bottom = 12.dp)
@@ -928,11 +937,13 @@ fun SubmitComplaintScreen(
                         ward = ward,
                         latitude = latitude,
                         longitude = longitude,
-                        onLocationSelected = { newLoc, newWard, lat, lng ->
+                        locationSource = locationSource,
+                        onLocationSelected = { newLoc, newWard, lat, lng, source ->
                             locality = newLoc
                             ward = newWard
                             latitude = lat
                             longitude = lng
+                            locationSource = source
                             if (localityError != null) localityError = null
                         },
                         modifier = Modifier.padding(bottom = 14.dp)
@@ -1177,6 +1188,31 @@ fun SubmitComplaintScreen(
                 }
             }
 
+            if (isSubmitting && uploadProgress != null) {
+                val prog = uploadProgress!!
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = BlueTint,
+                    border = BorderStroke(1.dp, PrimaryBlue.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = prog.label.ifBlank { "Uploading evidence to Firebase Storage..." },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = DeepBlue
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { prog.overallFraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
             submitError?.let { err ->
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
@@ -1216,7 +1252,10 @@ fun SubmitComplaintScreen(
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(Localization.t("submitting", language), fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (uploadProgress != null) "Uploading Photos..." else Localization.t("submitting", language),
+                        fontWeight = FontWeight.Bold
+                    )
                 } else {
                     Text(
                         text = Localization.t("btn_submit_complaint", language),

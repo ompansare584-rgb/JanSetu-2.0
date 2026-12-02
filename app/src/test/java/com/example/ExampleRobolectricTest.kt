@@ -3,8 +3,11 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.GeminiAiService
+import com.example.auth.JanSetuAuthManager
 import com.example.data.IssueClusterEngine
 import com.example.data.JanSetuRepository
+import com.example.data.JanSetuStorageManager
+import com.example.data.UploadProgress
 import com.example.localization.AppLanguage
 import com.example.localization.Localization
 import com.example.model.CivicDepartment
@@ -12,6 +15,8 @@ import com.example.model.Complaint
 import com.example.model.ComplaintCategory
 import com.example.model.ComplaintStatus
 import com.example.model.PriorityLevel
+import com.example.model.UserRole
+import com.example.ui.components.LocationSource
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -182,5 +187,56 @@ class ExampleRobolectricTest {
         assertEquals("One City. One Platform. Better Civic Services.", taglineEn)
         assertFalse(taglineHi == taglineEn)
         assertFalse(taglineMr == taglineEn)
+
+        listOf("nearby_only", "distance_meters", "distance_km", "photo_local_unavailable").forEach { key ->
+            val en = Localization.t(key, AppLanguage.ENGLISH)
+            val hi = Localization.t(key, AppLanguage.HINDI)
+            val mr = Localization.t(key, AppLanguage.MARATHI)
+            assertFalse("Missing EN key $key", en == key)
+            assertFalse("Missing HI key $key", hi == key)
+            assertFalse("Missing MR key $key", mr == key)
+        }
+    }
+
+    @Test
+    fun `haversine distance calculates zero and nearby civic proximity`() {
+        val samePoint = IssueClusterEngine.haversineDistanceMeters(18.5204, 73.8567, 18.5204, 73.8567)
+        assertEquals(0.0, samePoint, 0.01)
+
+        val nearbyPoint = IssueClusterEngine.haversineDistanceMeters(18.5204, 73.8567, 18.5214, 73.8577)
+        assertTrue("Expected ~150m distance, got $nearbyPoint", nearbyPoint in 100.0..250.0)
+    }
+
+    @Test
+    fun `storage manager classifies remote vs legacy local URIs and formats scoped paths`() {
+        assertTrue(JanSetuStorageManager.isRemoteStorageUrl("https://firebasestorage.googleapis.com/v0/b/bucket/o/test.jpg"))
+        assertFalse(JanSetuStorageManager.isRemoteStorageUrl("content://media/external/images/media/42"))
+        assertTrue(JanSetuStorageManager.isLegacyLocalUri("content://media/external/images/media/42"))
+        assertTrue(JanSetuStorageManager.isLegacyLocalUri("file:///data/user/0/cache/photo.jpg"))
+        assertFalse(JanSetuStorageManager.hasAnyLegacyLocalAttachment(listOf("https://firebasestorage.googleapis.com/a.jpg")))
+        assertTrue(JanSetuStorageManager.hasAnyLegacyLocalAttachment(listOf("https://firebasestorage.googleapis.com/a.jpg", "content://media/1")))
+
+        val complaintPath = JanSetuStorageManager.buildComplaintPhotoPath("uid_123", "doc_abc", 1, "deadbeef")
+        assertEquals("complaints/uid_123/doc_abc/evidence_1_deadbeef.jpg", complaintPath)
+
+        val resolutionPath = JanSetuStorageManager.buildResolutionPhotoPath("doc_abc", "cafebabe")
+        assertEquals("resolutions/doc_abc/proof_cafebabe.jpg", resolutionPath)
+
+        val prog = UploadProgress(currentFileIndex = 2, totalFiles = 2, bytesTransferred = 50L, totalBytes = 100L)
+        assertEquals(0.75f, prog.overallFraction, 0.01f)
+    }
+
+    @Test
+    fun `location source distinguishes verified GPS and geocoded coordinates from approximate or unset`() {
+        assertTrue(LocationSource.GPS_DEVICE.isHighAccuracy)
+        assertTrue(LocationSource.GEOCODED_ADDRESS.isHighAccuracy)
+        assertFalse(LocationSource.MANUAL_CANVAS_PIN.isHighAccuracy)
+        assertFalse(LocationSource.MUNICIPAL_PRESET.isHighAccuracy)
+        assertFalse(LocationSource.UNSET.isHighAccuracy)
+    }
+
+    @Test
+    fun `unauthenticated or non-admin session cannot elevate role locally`() {
+        assertFalse(JanSetuAuthManager.switchActiveRole(UserRole.OFFICER))
     }
 }

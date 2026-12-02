@@ -32,11 +32,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CameraAlt
@@ -63,6 +63,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -94,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.auth.JanSetuAuthManager
 import com.example.data.JanSetuRepository
+import com.example.data.UploadProgress
 import com.example.localization.AppLanguage
 import com.example.localization.Localization
 import com.example.model.CivicDepartment
@@ -176,6 +178,9 @@ fun OfficerDashboardScreen(
     var statusUpdateNote by remember { mutableStateOf("") }
     var statusUpdatePhoto by remember { mutableStateOf<String?>(null) }
     var rejectionReasonInput by remember { mutableStateOf("") }
+    var isUpdatingStatus by remember { mutableStateOf(false) }
+    var statusUploadProgress by remember { mutableStateOf<UploadProgress?>(null) }
+    var statusDialogError by remember { mutableStateOf<String?>(null) }
 
     var priorityDialogComplaint by remember { mutableStateOf<Complaint?>(null) }
     var selectedNewPriority by remember { mutableStateOf(PriorityLevel.HIGH) }
@@ -316,7 +321,13 @@ fun OfficerDashboardScreen(
     statusDialogComplaint?.let { comp ->
         val isRejectionInvalid = selectedNewStatus == ComplaintStatus.REJECTED && rejectionReasonInput.trim().length < 5
         AlertDialog(
-            onDismissRequest = { statusDialogComplaint = null },
+            onDismissRequest = {
+                if (!isUpdatingStatus) {
+                    statusDialogComplaint = null
+                    statusDialogError = null
+                    statusUploadProgress = null
+                }
+            },
             title = {
                 Text(
                     text = Localization.t("dialog_update_status_title", language),
@@ -351,7 +362,7 @@ fun OfficerDashboardScreen(
                         ComplaintStatus.entries.forEach { status ->
                             FilterChip(
                                 selected = selectedNewStatus == status,
-                                onClick = { selectedNewStatus = status },
+                                onClick = { if (!isUpdatingStatus) selectedNewStatus = status },
                                 label = { Text(status.getLocalizedName(language.code), fontSize = 11.sp) },
                                 shape = RoundedCornerShape(8.dp)
                             )
@@ -363,6 +374,7 @@ fun OfficerDashboardScreen(
                     OutlinedTextField(
                         value = statusUpdateNote,
                         onValueChange = { statusUpdateNote = it },
+                        enabled = !isUpdatingStatus,
                         label = { Text(Localization.t("dialog_status_note", language)) },
                         placeholder = { Text("Field verification or progress details...", color = TextSecondary) },
                         textStyle = LocalTextStyle.current.copy(color = TextPrimary),
@@ -377,6 +389,7 @@ fun OfficerDashboardScreen(
                         OutlinedTextField(
                             value = rejectionReasonInput,
                             onValueChange = { rejectionReasonInput = it },
+                            enabled = !isUpdatingStatus,
                             label = { Text("Mandatory Rejection Reason (min 5 chars) *") },
                             placeholder = { Text("Explain clearly why report cannot be actioned...", color = TextSecondary) },
                             textStyle = LocalTextStyle.current.copy(color = TextPrimary),
@@ -395,6 +408,7 @@ fun OfficerDashboardScreen(
                         ) {
                             OutlinedButton(
                                 onClick = { resolutionCameraPermission.launch(Manifest.permission.CAMERA) },
+                                enabled = !isUpdatingStatus,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
@@ -408,6 +422,7 @@ fun OfficerDashboardScreen(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
+                                enabled = !isUpdatingStatus,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
@@ -418,28 +433,56 @@ fun OfficerDashboardScreen(
                         }
                         if (statusUpdatePhoto != null) {
                             Text(
-                                text = "✓ Resolution evidence photo attached",
+                                text = "✓ Resolution evidence photo attached (will upload to cloud storage)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SuccessGreen,
                                 modifier = Modifier.padding(top = 4.dp)
                             )
                         }
                     }
+
+                    if (isUpdatingStatus) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val progress = statusUploadProgress
+                        Text(
+                            text = progress?.label?.ifBlank { "Saving status update..." } ?: "Saving status update...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PrimaryBlue,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (progress != null && progress.totalFiles > 0) {
+                            LinearProgressIndicator(
+                                progress = { progress.overallFraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    statusDialogError?.let { errMsg ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DangerRed
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = !isRejectionInvalid,
+                    enabled = !isRejectionInvalid && !isUpdatingStatus,
                     onClick = {
                         val target = comp
                         val targetStatus = selectedNewStatus
                         val noteText = statusUpdateNote
                         val photo = statusUpdatePhoto
                         val rejectText = rejectionReasonInput
-                        statusDialogComplaint = null
-                        statusUpdateNote = ""
-                        statusUpdatePhoto = null
-                        rejectionReasonInput = ""
+                        isUpdatingStatus = true
+                        statusDialogError = null
+                        statusUploadProgress = null
 
                         coroutineScope.launch {
                             val res = JanSetuRepository.updateStatus(
@@ -448,21 +491,39 @@ fun OfficerDashboardScreen(
                                 actor = actorName,
                                 note = noteText.ifBlank { "Status updated to ${targetStatus.displayName}" },
                                 resolutionPhotoUri = photo,
-                                rejectionReason = if (targetStatus == ComplaintStatus.REJECTED) rejectText else null
+                                rejectionReason = if (targetStatus == ComplaintStatus.REJECTED) rejectText else null,
+                                context = context,
+                                onUploadProgress = { statusUploadProgress = it }
                             )
-                            actionFeedback = res.fold(
-                                onSuccess = { Pair("${target.id} updated to ${targetStatus.displayName}.", false) },
-                                onFailure = { Pair(it.localizedMessage ?: "Failed to update status.", true) }
-                            )
+                            isUpdatingStatus = false
+                            statusUploadProgress = null
+                            res.onSuccess {
+                                statusDialogComplaint = null
+                                statusUpdateNote = ""
+                                statusUpdatePhoto = null
+                                rejectionReasonInput = ""
+                                statusDialogError = null
+                                actionFeedback = Pair("${target.id} updated to ${targetStatus.displayName}.", false)
+                            }.onFailure { err ->
+                                statusDialogError = err.localizedMessage ?: "Failed to update status."
+                                actionFeedback = Pair(statusDialogError!!, true)
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                 ) {
-                    Text(Localization.t("btn_save_update", language))
+                    Text(if (isUpdatingStatus) "Uploading..." else Localization.t("btn_save_update", language))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { statusDialogComplaint = null }) {
+                TextButton(
+                    enabled = !isUpdatingStatus,
+                    onClick = {
+                        statusDialogComplaint = null
+                        statusDialogError = null
+                        statusUploadProgress = null
+                    }
+                ) {
                     Text(Localization.t("cancel", language))
                 }
             }
@@ -920,7 +981,7 @@ fun OfficerDashboardScreen(
                                             .horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        OfficerSummaryCard("Total Complaints", totalCount, Icons.Default.Assignment, PrimaryBlue, BlueTint)
+                                        OfficerSummaryCard("Total Complaints", totalCount, Icons.AutoMirrored.Filled.Assignment, PrimaryBlue, BlueTint)
                                         OfficerSummaryCard("New / Review", newSubmittedCount, Icons.Default.NearMe, WarningAmber, AmberTint)
                                         OfficerSummaryCard("High / Critical", highPriorityCount, Icons.Default.LocalFireDepartment, DangerRed, RedTint)
                                         OfficerSummaryCard("Active / Dispatch", inProgressCount, Icons.Default.AssignmentTurnedIn, Color(0xFF0284C7), Color(0xFFE0F2FE))
@@ -1523,6 +1584,9 @@ fun OfficerDashboardScreen(
                                             Spacer(modifier = Modifier.height(6.dp))
                                             Text(actorName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = DeepBlue)
                                             Text(authUser?.email ?: "Verified Google Account", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                            authUser?.uid?.takeIf { it.isNotBlank() }?.let { uid ->
+                                                Text("UID: $uid", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
+                                            }
                                             Spacer(modifier = Modifier.height(10.dp))
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
@@ -2070,7 +2134,7 @@ private fun ActivityRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(modifier = Modifier.size(30.dp).clip(CircleShape).background(iconBg), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Assignment, contentDescription = null, tint = iconTint, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null, tint = iconTint, modifier = Modifier.size(16.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(id, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = PrimaryBlue)

@@ -346,7 +346,9 @@ object JanSetuRepository {
         longitude: Double?,
         photoUris: List<String>,
         citizenContact: String?,
-        aiAnalysis: AiAnalysisResult?
+        aiAnalysis: AiAnalysisResult?,
+        context: Context? = null,
+        onUploadProgress: (UploadProgress) -> Unit = {}
     ): Result<Complaint> {
         val db = firestoreDb
         val firebaseUser = JanSetuAuthManager.getFirebaseUser()
@@ -359,7 +361,7 @@ object JanSetuRepository {
         val cleanDesc = description.trim().take(2000)
         val cleanLocality = locality.trim().take(240)
         val cleanWard = ward.trim().ifEmpty { "General Ward" }.take(120)
-        val cleanPhotos = photoUris.map { it.trim() }.filter { it.isNotBlank() && it.length <= 950 }.take(5)
+        val rawPhotos = photoUris.map { it.trim() }.filter { it.isNotBlank() }.take(5)
 
         if (cleanTitle.length < 3 || cleanDesc.length < 10 || cleanLocality.length < 2) {
             return Result.failure(IllegalArgumentException("Title (3+), description (10+), and locality (2+) are required."))
@@ -370,6 +372,27 @@ object JanSetuRepository {
             UUID.randomUUID().toString().take(4).uppercase()
         val docRef = db.collection("complaints").document()
         val now = System.currentTimeMillis()
+
+        val cleanPhotos = if (rawPhotos.any { !JanSetuStorageManager.isRemoteStorageUrl(it) }) {
+            val appCtx = context?.applicationContext
+                ?: return Result.failure(IllegalStateException("Context is required to upload photo evidence to Firebase Storage."))
+            val uploadResult = JanSetuStorageManager.uploadComplaintPhotos(
+                context = appCtx,
+                reporterUid = reporterUid,
+                complaintDocId = docRef.id,
+                uris = rawPhotos,
+                onProgress = onUploadProgress
+            )
+            if (uploadResult.isFailure) {
+                return Result.failure(
+                    uploadResult.exceptionOrNull()
+                        ?: IllegalStateException("Photo upload failed. Your complaint was not submitted yet.")
+                )
+            }
+            uploadResult.getOrThrow().filter { it.length <= 950 }.take(5)
+        } else {
+            rawPhotos.filter { it.length <= 950 }.take(5)
+        }
 
         val suggestedPrio = aiAnalysis?.suggestedPriority?.let { PriorityLevel.fromRaw(it) } ?: PriorityLevel.MEDIUM
         val assignedDept = aiAnalysis?.suggestedDepartment?.takeIf { it.isNotBlank() }?.take(120)
@@ -550,7 +573,9 @@ object JanSetuRepository {
         actor: String = "Municipal Administrator",
         note: String,
         resolutionPhotoUri: String? = null,
-        rejectionReason: String? = null
+        rejectionReason: String? = null,
+        context: Context? = null,
+        onUploadProgress: (UploadProgress) -> Unit = {}
     ): Result<Unit> {
         val complaint = getComplaintById(idOrDocId)
             ?: return Result.failure(IllegalArgumentException("Complaint not found: $idOrDocId"))
@@ -568,6 +593,30 @@ object JanSetuRepository {
             return Result.failure(IllegalArgumentException("Rejection reason (at least 5 characters) is required."))
         }
 
+        val resolvedPhotoUrl: String? = if (!resolutionPhotoUri.isNullOrBlank()) {
+            if (JanSetuStorageManager.isRemoteStorageUrl(resolutionPhotoUri)) {
+                resolutionPhotoUri.trim()
+            } else {
+                val appCtx = context?.applicationContext
+                    ?: return Result.failure(IllegalStateException("Context is required to upload resolution photo."))
+                val uploadRes = JanSetuStorageManager.uploadResolutionPhoto(
+                    context = appCtx,
+                    complaintDocId = docKey,
+                    uriString = resolutionPhotoUri,
+                    onProgress = onUploadProgress
+                )
+                if (uploadRes.isFailure) {
+                    return Result.failure(
+                        uploadRes.exceptionOrNull()
+                            ?: IllegalStateException("Failed uploading resolution evidence photo.")
+                    )
+                }
+                uploadRes.getOrThrow()
+            }
+        } else {
+            null
+        }
+
         val now = System.currentTimeMillis()
         val effectiveNote = note.trim().ifBlank { "Status updated to ${newStatus.displayName}" }.take(1000)
         val updatedTimeline = complaint.timeline + TimelineEvent(
@@ -583,8 +632,8 @@ object JanSetuRepository {
             "timeline" to timelineToList(updatedTimeline),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        if (!resolutionPhotoUri.isNullOrBlank() && resolutionPhotoUri.length <= 1000) {
-            updates["resolutionPhotoUri"] = resolutionPhotoUri
+        if (!resolvedPhotoUrl.isNullOrBlank() && resolvedPhotoUrl.length <= 1000) {
+            updates["resolutionPhotoUri"] = resolvedPhotoUrl
         }
         if (newStatus == ComplaintStatus.RESOLVED) {
             updates["resolutionNote"] = effectiveNote

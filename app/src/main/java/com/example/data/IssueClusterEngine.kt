@@ -88,7 +88,7 @@ object IssueClusterEngine {
             if (sameCategory) {
                 score += 0.25f
             }
-            if (geoClose && distanceMeters != null) {
+            if (distanceMeters != null && distanceMeters <= DUPLICATE_PROXIMITY_METERS) {
                 score += 0.35f
                 reasons.add("Within ${distanceMeters.toInt()}m radius")
             } else if (localityOverlap) {

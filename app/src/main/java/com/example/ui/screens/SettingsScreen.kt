@@ -17,10 +17,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
@@ -50,7 +51,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,9 +93,16 @@ fun SettingsScreen(
     var showTermsDialog by remember { mutableStateOf(false) }
     var showSignOutDialog by remember { mutableStateOf(false) }
 
+    val clipboardManager = LocalClipboardManager.current
+    var copiedUidNotice by remember { mutableStateOf(false) }
+
     if (showProfileDialog) {
+        val currentUid = authUser?.uid ?: "Unavailable"
         AlertDialog(
-            onDismissRequest = { showProfileDialog = false },
+            onDismissRequest = {
+                showProfileDialog = false
+                copiedUidNotice = false
+            },
             title = {
                 Text("Profile & Identity", fontWeight = FontWeight.Bold, color = TextPrimary)
             },
@@ -125,9 +136,57 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Firebase UID (for /admins/{uid} provisioning)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    fontSize = 10.sp
+                                )
+                                Text(
+                                    text = currentUid,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextPrimary
+                                )
+                                if (copiedUidNotice) {
+                                    Text(
+                                        text = "UID copied to clipboard",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SuccessGreen,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(currentUid))
+                                    copiedUidNotice = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("btn_copy_uid")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy UID", modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text("Copy", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     Surface(shape = RoundedCornerShape(8.dp), color = BlueTint, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Signed in with Google via Jetpack Credential Manager and Cloud Firestore RBAC.",
+                            text = "Signed in with Google via Jetpack Credential Manager. Administrator privileges are granted server-side via /admins/{uid} or Firebase Auth custom claims.",
                             style = MaterialTheme.typography.labelSmall,
                             color = DeepBlue,
                             modifier = Modifier.padding(10.dp)
@@ -137,7 +196,10 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = { showProfileDialog = false },
+                    onClick = {
+                        showProfileDialog = false
+                        copiedUidNotice = false
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                 ) {
                     Text("OK")
@@ -313,7 +375,7 @@ fun SettingsScreen(
                             onClick = { showProfileDialog = true }
                         )
                         SettingNavigationRow(
-                            icon = Icons.Default.HelpOutline,
+                            icon = Icons.AutoMirrored.Filled.HelpOutline,
                             label = "Help & Support",
                             onClick = { onNavigateAbout() }
                         )

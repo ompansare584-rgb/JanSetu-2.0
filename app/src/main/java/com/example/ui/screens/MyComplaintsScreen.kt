@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +42,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -50,18 +57,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import com.example.data.IssueClusterEngine
 import com.example.data.JanSetuRepository
 import com.example.localization.AppLanguage
 import com.example.localization.Localization
 import com.example.model.Complaint
 import com.example.model.ComplaintCategory
 import com.example.model.ComplaintStatus
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.example.ui.components.CivicIssueMapView
 import com.example.ui.components.JanSetuSearchField
 import com.example.ui.components.PriorityBadge
@@ -80,6 +91,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@SuppressLint("MissingPermission")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MyComplaintsScreen(
@@ -88,6 +100,7 @@ fun MyComplaintsScreen(
     onComplaintClick: (String) -> Unit,
     onNavigateReport: () -> Unit
 ) {
+    val context = LocalContext.current
     val allComplaints by JanSetuRepository.complaints.collectAsState()
     val clusters by JanSetuRepository.clusters.collectAsState()
 
@@ -96,6 +109,53 @@ fun MyComplaintsScreen(
     var selectedStatusFilter by remember { mutableStateOf<ComplaintStatus?>(null) }
     var showCategoryRow by remember { mutableStateOf(initialCategoryFilter != null) }
     var showMapView by remember { mutableStateOf(false) }
+    var sortByNearby by remember { mutableStateOf(false) }
+    var userLat by remember { mutableStateOf<Double?>(null) }
+    var userLng by remember { mutableStateOf<Double?>(null) }
+
+    fun fetchNearbyCoordinates() {
+        try {
+            val fusedClient = LocationServices.getFusedLocationProviderClient(context)
+            fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
+                .addOnSuccessListener { loc ->
+                    if (loc != null) {
+                        userLat = loc.latitude
+                        userLng = loc.longitude
+                        sortByNearby = true
+                    } else {
+                        fusedClient.lastLocation.addOnSuccessListener { lastLoc ->
+                            if (lastLoc != null) {
+                                userLat = lastLoc.latitude
+                                userLng = lastLoc.longitude
+                                sortByNearby = true
+                            } else {
+                                sortByNearby = false
+                                Toast.makeText(context, "GPS coordinates unavailable right now.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                .addOnFailureListener {
+                    sortByNearby = false
+                    Toast.makeText(context, "Unable to read GPS location.", Toast.LENGTH_SHORT).show()
+                }
+        } catch (_: Exception) {
+            sortByNearby = false
+        }
+    }
+
+    val nearbyPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            fetchNearbyCoordinates()
+        } else {
+            sortByNearby = false
+            Toast.makeText(context, "Location permission required to sort nearby issues.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val dateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
 
@@ -110,8 +170,8 @@ fun MyComplaintsScreen(
     val resolvedCount = allComplaints.count { it.status == ComplaintStatus.RESOLVED }
     val rejectedCount = allComplaints.count { it.status == ComplaintStatus.REJECTED }
 
-    val filteredComplaints = remember(allComplaints, searchQuery, selectedCategoryFilter, selectedStatusFilter) {
-        allComplaints.filter { complaint ->
+    val filteredComplaints = remember(allComplaints, searchQuery, selectedCategoryFilter, selectedStatusFilter, sortByNearby, userLat, userLng) {
+        val base = allComplaints.filter { complaint ->
             val matchesQuery = searchQuery.isBlank() ||
                 complaint.id.contains(searchQuery, ignoreCase = true) ||
                 complaint.title.contains(searchQuery, ignoreCase = true) ||
@@ -132,6 +192,21 @@ fun MyComplaintsScreen(
 
             matchesQuery && matchesCategory && matchesStatus
         }
+        val lat = userLat
+        val lng = userLng
+        if (sortByNearby && lat != null && lng != null) {
+            base.sortedBy { comp ->
+                val cLat = comp.latitude
+                val cLng = comp.longitude
+                if (cLat != null && cLng != null) {
+                    IssueClusterEngine.haversineDistanceMeters(lat, lng, cLat, cLng)
+                } else {
+                    Double.MAX_VALUE
+                }
+            }
+        } else {
+            base
+        }
     }
 
     Column(
@@ -150,6 +225,30 @@ fun MyComplaintsScreen(
                 )
             },
             actions = {
+                IconButton(
+                    onClick = {
+                        if (sortByNearby) {
+                            sortByNearby = false
+                        } else if (userLat != null && userLng != null) {
+                            sortByNearby = true
+                        } else {
+                            nearbyPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("btn_filter_nearby")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MyLocation,
+                        contentDescription = Localization.t("nearby_only", language),
+                        tint = if (sortByNearby) PrimaryBlue else TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 IconButton(onClick = { showMapView = !showMapView }) {
                     Icon(
                         imageVector = Icons.Default.Map,
@@ -339,10 +438,20 @@ fun MyComplaintsScreen(
                 contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp)
             ) {
                 items(filteredComplaints, key = { it.docId.ifBlank { it.id } }) { comp ->
+                    val distMeters = remember(comp.latitude, comp.longitude, userLat, userLng, sortByNearby) {
+                        val uLat = userLat
+                        val uLng = userLng
+                        val cLat = comp.latitude
+                        val cLng = comp.longitude
+                        if (sortByNearby && uLat != null && uLng != null && cLat != null && cLng != null) {
+                            IssueClusterEngine.haversineDistanceMeters(uLat, uLng, cLat, cLng)
+                        } else null
+                    }
                     CitizenComplaintDetailedCard(
                         complaint = comp,
                         language = language,
                         dateFormat = dateFormat,
+                        distanceMeters = distMeters,
                         onClick = { onComplaintClick(comp.id) }
                     )
                 }
@@ -356,6 +465,7 @@ fun CitizenComplaintDetailedCard(
     complaint: Complaint,
     language: AppLanguage,
     dateFormat: SimpleDateFormat,
+    distanceMeters: Double? = null,
     onClick: () -> Unit
 ) {
     Card(
@@ -382,13 +492,22 @@ fun CitizenComplaintDetailedCard(
                     modifier = Modifier
                         .size(60.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(SlateTint)
+                        .background(BlueTint),
+                    contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
+                    SubcomposeAsyncImage(
                         model = previewPhoto,
                         contentDescription = "Photo thumbnail",
                         modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
+                        contentScale = ContentScale.Crop,
+                        error = {
+                            Icon(
+                                imageVector = categoryIcon(complaint.category),
+                                contentDescription = null,
+                                tint = PrimaryBlue,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                     )
                 }
             } else {
@@ -454,6 +573,28 @@ fun CitizenComplaintDetailedCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (distanceMeters != null) {
+                    val distLabel = if (distanceMeters < 1000.0) {
+                        String.format(Locale.getDefault(), Localization.t("distance_meters", language), distanceMeters.toInt())
+                    } else {
+                        String.format(Locale.getDefault(), Localization.t("distance_km", language), distanceMeters / 1000.0)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = BlueTint,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Text(
+                            text = distLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PrimaryBlue,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
 
                 Row(

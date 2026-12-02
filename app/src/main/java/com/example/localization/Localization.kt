@@ -114,6 +114,10 @@ object Localization {
             "all_statuses" to "All Statuses",
             "empty_complaints" to "No complaints found matching filters.",
             "btn_submit_first" to "Submit a Complaint",
+            "nearby_only" to "Nearby",
+            "distance_meters" to "%d m away",
+            "distance_km" to "%.1f km away",
+            "photo_local_unavailable" to "Device photo attached (local URI)",
 
             // Track
             "track_title" to "Track Complaint Progress",
@@ -267,6 +271,10 @@ object Localization {
             "all_statuses" to "सभी स्थितियां",
             "empty_complaints" to "कोई शिकायत नहीं मिली।",
             "btn_submit_first" to "पहली शिकायत दर्ज करें",
+            "nearby_only" to "आस-पास",
+            "distance_meters" to "%d मी. दूर",
+            "distance_km" to "%.1f किमी दूर",
+            "photo_local_unavailable" to "डिवाइस फोटो संलग्न",
 
             "track_title" to "शिकायत की प्रगति ट्रैक करें",
             "track_hint" to "शिकायत आईडी दर्ज करें (उदा. JS-2026-0001)",
@@ -415,6 +423,10 @@ object Localization {
             "all_statuses" to "सर्व स्थिती",
             "empty_complaints" to "कोणतीही तक्रार आढळली नाही.",
             "btn_submit_first" to "पहिली तक्रार नोंदवा",
+            "nearby_only" to "जवळपास",
+            "distance_meters" to "%d मी. अंतरावर",
+            "distance_km" to "%.1f किमी अंतरावर",
+            "photo_local_unavailable" to "डिव्हाइस फोटो जोडलेला आहे",
 
             "track_title" to "तक्रारीची स्थिती ट्रॅक करा",
             "track_hint" to "तक्रार आयडी टाका (उदा. JS-2026-0001)",
